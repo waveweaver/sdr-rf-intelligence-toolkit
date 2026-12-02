@@ -1,0 +1,22 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:sample_rate": 7680000.0,
+    "core:version": "1.0.0",
+    "core:description": "SYNTHETIC: CP-OFDM 16QAM, 3 kHz CFO, 0.5 dB / 2 deg IQ imbalance, DC 0.02, tone at +1.5 MHz (-18 dB), 22 dB SNR",
+    "core:recorder": "sdrkit"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:frequency": 3500000000.0,
+      "core:datetime": "2026-12-02T12:06:31.851734Z"
+    }
+  ],
+  "annotations": [
+    {
+      "core:sample_start": 0,
+      "core:comment": "synthetic test capture"
+    }
+  ]
+}
