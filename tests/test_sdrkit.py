@@ -109,3 +109,12 @@ def test_ptp_log_parsing_and_alarms():
     assert r["samples"] == 4 and r["violations"] == 2
     assert r["alarm_episodes"] == 1 and r["longest_alarm_samples"] == 2
     assert r["locked_share"] == 1.0
+
+
+def test_cfar_false_alarm_rate_matches_design():
+    """D15: on noise-only captures, both detectors' measured false-alarm rate at a design Pfa
+    of 1e-3 (over at least 100 / Pfa cells) has a 95% interval that contains the design value."""
+    from sdrkit.experiments import false_alarm
+
+    fa = false_alarm(pfas=(1e-3,), seed=21)
+    assert fa.design_inside_ci.all(), fa.to_string()

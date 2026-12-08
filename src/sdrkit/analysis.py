@@ -3,6 +3,8 @@ estimation and CFAR interference detection."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 from scipy import signal as sps
 
@@ -117,19 +119,9 @@ def ca_cfar(power: np.ndarray, guard: int = 2, train: int = 16, pfa: float = 1e-
     return power > alpha * noise
 
 
-def detect_interference_averaged(x: np.ndarray, fs: float = 1.0, nperseg: int = 256,
-                                 pfa: float = 1e-3, train: int = 16, guard: int = 2):
-    """Greatest-of CFAR on the frame-averaged spectrum. Averaging K periodogram frames turns the
-    exponential noise power of one frame into a scaled chi-square with 2K degrees of freedom,
-    so the threshold over the local noise mean is chi2.ppf(1 - pfa, 2K) / 2K, far lower than
-    the single-frame factor, which buys sensitivity for persistent interferers.
-    Frames overlap by 50%, so they are not fully independent and the false-alarm rate can be
-    above the nominal pfa (measured in the validation experiment)."""
-    from scipy.stats import chi2
-
-    f, _, s = spectrogram(x, fs, nperseg)
-    k = s.shape[1]
-    avg = s.mean(axis=1)
+def _go_ratio(avg: np.ndarray, train: int, guard: int) -> np.ndarray:
+    """Each cell's power over the greatest-of local noise estimate (the larger of the means of
+    the `train` cells on either side, past `guard` cells), with circular wrap-around."""
     pad = train + guard
     padded = np.r_[avg[-pad:], avg, avg[:pad]]
     win = np.ones(train) / train
@@ -137,9 +129,49 @@ def detect_interference_averaged(x: np.ndarray, fs: float = 1.0, nperseg: int = 
     lag = np.convolve(padded, win, mode="valid")[2 * guard + 1 + train:][: avg.size]
     # Greatest-of: the larger of the two noise estimates, so a cell just inside the occupied
     # band is not compared with the empty guard band next to it.
-    noise = np.maximum(lead, lag)
-    factor = chi2.ppf(1 - pfa, 2 * k) / (2 * k)
-    return f, avg / noise, avg > factor * noise
+    return avg / np.maximum(lead, lag)
+
+
+@lru_cache(maxsize=64)
+def averaged_cfar_factor(pfa: float, n_samples: int, nperseg: int = 256, train: int = 16,
+                         guard: int = 2, expected: int = 200, seed: int = 12345) -> float:
+    """Threshold multiplier for greatest-of CFAR on the frame-averaged spectrum, calibrated on
+    complex white Gaussian noise.
+
+    The ratio statistic is scale-invariant, so one calibration holds for any noise level. The
+    chi-square factor chi2.ppf(1 - pfa, 2K) / 2K that an earlier version used assumes K
+    independent frames and a perfectly known noise mean; with 50%-overlapping frames and a
+    16-cell noise estimate, it gave measured false-alarm rates of 3.4x (Pfa 1e-3) and 7x
+    (Pfa 1e-4) the design value (`sdrkit validate`, false_alarm.csv). A Welch effective-dof
+    gamma model with the exact greatest-of distribution fixes 1e-3 but still underestimates
+    the far tail at 1e-4, so the factor is instead the (1 - pfa) quantile of the ratio over at
+    least `expected` / pfa noise-only cells, simulated with a fixed seed for the capture length
+    in use."""
+    rng = np.random.default_rng(seed)
+    need = int(np.ceil(expected / pfa))
+    ratios = []
+    total = 0
+    while total < need:
+        x = (rng.standard_normal(n_samples) + 1j * rng.standard_normal(n_samples)) / np.sqrt(2)
+        _, _, s = spectrogram(x, 1.0, nperseg)
+        r = _go_ratio(s.mean(axis=1), train, guard)
+        ratios.append(r)
+        total += r.size
+    return float(np.quantile(np.concatenate(ratios), 1 - pfa))
+
+
+def detect_interference_averaged(x: np.ndarray, fs: float = 1.0, nperseg: int = 256,
+                                 pfa: float = 1e-3, train: int = 16, guard: int = 2):
+    """Greatest-of CFAR on the frame-averaged spectrum. Averaging K periodogram frames shrinks
+    the spread of the noise power, so the threshold over the local noise estimate is far lower
+    than the single-frame factor, which buys sensitivity for persistent interferers. The
+    threshold multiplier is calibrated on noise for this capture length
+    (`averaged_cfar_factor`), because overlapping frames and the finite noise estimate make
+    the textbook chi-square factor too low (see that function)."""
+    f, _, s = spectrogram(x, fs, nperseg)
+    ratio = _go_ratio(s.mean(axis=1), train, guard)
+    factor = averaged_cfar_factor(pfa, x.size, nperseg, train, guard)
+    return f, ratio, ratio > factor
 
 
 def detect_interference(x: np.ndarray, fs: float = 1.0, nperseg: int = 256, pfa: float = 1e-3,

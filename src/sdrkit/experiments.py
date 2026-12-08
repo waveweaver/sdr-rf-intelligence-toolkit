@@ -112,6 +112,53 @@ def cfar(trials: int = 100, seed: int = 3) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def clopper_pearson(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
+    """Exact binomial confidence interval for k successes in n trials."""
+    from scipy.stats import beta
+
+    a = (1 - level) / 2
+    lo = beta.ppf(a, k, n - k + 1) if k > 0 else 0.0
+    hi = beta.ppf(1 - a, k + 1, n - k) if k < n else 1.0
+    return float(lo), float(hi)
+
+
+def false_alarm(pfas=(1e-3, 1e-4), expected: int = 100, seed: int = 5) -> pd.DataFrame:
+    """Measured false-alarm rate of both detectors on noise-only captures, at each design Pfa.
+
+    The captures are complex white Gaussian noise of the same length as the 40-symbol OFDM
+    captures in `cfar`, so the spectrogram has the same frame count K. Each detector is run until
+    at least `expected` / Pfa cells have been tested, which gives about `expected` false alarms
+    if the design value holds and a 95% interval of roughly +/-20%. A design Pfa outside the
+    measured Clopper-Pearson interval means the threshold is miscalibrated.
+
+    single-frame: CA-CFAR on each spectrogram frame (the per-frame decision, before the
+    persistence rule). averaged: greatest-of CFAR on the frame-averaged spectrum."""
+    rng = np.random.default_rng(seed)
+    n = ofdm(CFG, 40, rng)[0].size
+    rows = []
+    for pfa in pfas:
+        need = int(np.ceil(expected / pfa))
+        for name in ("single-frame", "averaged"):
+            hits = cells = 0
+            while cells < need:
+                x = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) / np.sqrt(2)
+                if name == "single-frame":
+                    _, _, s = A.spectrogram(x)
+                    h = A.ca_cfar(s.T, pfa=pfa)
+                    frames = s.shape[1]
+                else:
+                    h = A.detect_interference_averaged(x, pfa=pfa)[2]
+                    frames = A.spectrogram(x)[2].shape[1]
+                hits += int(h.sum())
+                cells += h.size
+            lo, hi = clopper_pearson(hits, cells)
+            rows.append({"detector": name, "design_pfa": pfa, "frames_K": frames,
+                         "cells": cells, "false_alarms": hits,
+                         "measured_pfa": hits / cells, "ci95_lo": lo, "ci95_hi": hi,
+                         "design_inside_ci": bool(lo <= pfa <= hi)})
+    return pd.DataFrame(rows)
+
+
 def modulation(trials: int = 100, seed: int = 4) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     rows = []
@@ -132,7 +179,7 @@ def run(reports: Path) -> dict[str, pd.DataFrame]:
     res.mkdir(parents=True, exist_ok=True)
     figs.mkdir(parents=True, exist_ok=True)
     out = {"cfo_timing": cfo_and_timing(), "evm": evm_vs_snr(), "iq_imbalance": iq_imbalance(),
-           "cfar": cfar(), "modulation": modulation()}
+           "cfar": cfar(), "false_alarm": false_alarm(), "modulation": modulation()}
     for k, v in out.items():
         v.to_csv(res / f"{k}.csv", index=False)
 

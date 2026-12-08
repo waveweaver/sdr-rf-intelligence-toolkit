@@ -1,9 +1,11 @@
 """Automated analysis report for one IQ capture (SigMF): PSD, spectrogram, occupied bandwidth,
 DC offset, IQ imbalance, interference detections, and - if an OFDM numerology is given - CP
-synchronisation, CFO and an EVM estimate from decision-directed demodulation."""
+synchronisation, CFO and an EVM estimate from decision-directed demodulation. Writes
+<name>_report.md and <name>_report.json (the same values) and <name>_spectrum.png."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import matplotlib
@@ -65,4 +67,5 @@ def analyse(base: Path, out_dir: Path, ofdm_cfg: OfdmConfig | None = None) -> di
     plt.close(fig)
     lines = [f"# RF analysis: {base.name}", ""] + [f"* {k}: {v}" for k, v in res.items()]
     (out_dir / f"{base.name}_report.md").write_text("\n".join(lines) + "\n")
+    (out_dir / f"{base.name}_report.json").write_text(json.dumps(res, indent=2) + "\n")
     return res
